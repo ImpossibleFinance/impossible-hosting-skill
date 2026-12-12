@@ -764,17 +764,31 @@ browser or loopback listener on the machine running `innstance`. Sign in through
 the providers configured in the dashboard, verify the displayed machine, and
 approve it. Credentials are stored at `~/.impossible/credentials.json`
 (`%USERPROFILE%\.impossible\credentials.json` on Windows). If
-already logged in, the account picker still lets you switch or add an account.
+already logged in, at a terminal the account picker lets you switch or add an
+account.
+
+Without a terminal (an agent, a script, nohup, stdin from `/dev/null`) login
+never switches accounts. It acts on the current account only: a working
+session is reported and exits 0; an expired one starts the browser sign-in
+above, which a person must approve; a session that could not be checked
+(no answer, a request limit, a server error) changes nothing and exits 1 —
+try again shortly. A choice piped to plain `innstance login` is refused. To
+switch from a script, pipe the number to `--switch`
+(`printf '2\n' | innstance login --switch`); `innstance --json login` skips the
+menu and always starts a fresh browser sign-in.
 
 | Flag | Description |
 |------|-------------|
 | `--token -` | Read an API token from stdin; literal values are refused so they cannot leak through argv or shell history |
 | `--from-file <path>` | Read the token from a local secret file (`-` = stdin) — avoids shell history and `ps` exposure |
-| `--switch` | Select a saved account |
+| `--switch` | Select a saved account (reads the number from stdin) |
 
-If `IMPOSSIBLE_API_TOKEN` is set, requests use that token instead of saved
-credentials. `--switch` still selects a saved account; unset the override only
-when you intend subsequent commands to use that account.
+If `INNSTANCE_TOKEN` (or the older `IMPOSSIBLE_API_TOKEN`) is set, requests
+use that token instead of saved credentials, and `login` says so. When the
+server refuses it, the error names the variable: replace the token or unset
+the variable — `innstance login` cannot fix a refused variable token.
+`--switch` still selects a saved account; unset the override only when you
+intend subsequent commands to use that account.
 
 ### innstance logout
 
@@ -805,6 +819,12 @@ Projects (2):
 ```
 
 Use machine IDs from this output with `--machine` on exec/console commands.
+
+If apps or sites could not be listed (a request limit, a server error),
+`status` says so where the list would be, `--json` carries `apps_error` /
+`sites_error`, and the command exits 1. Those resources are not shown, not
+gone: run `innstance status` again before concluding the account is empty or
+creating anything.
 
 ---
 
@@ -955,7 +975,12 @@ innstance machines restart --app my-app
 
 Apps run on a single machine. Multi-machine scaling is on the roadmap.
 `restart` does not relaunch a process previously started with `setsid` or
-`nohup`; run the start command again and repeat the public HTTP check.
+`nohup`; run the start command again and repeat the public HTTP check. When
+that applies, `restart` prints a notice from the server saying so (`notice`
+in `--json`).
+
+`stop` holds the app down: visitors no longer wake it. It stays stopped until
+`machines start`, `machines restart`, `apply` or a deploy brings it back.
 
 ---
 
@@ -975,7 +1000,7 @@ innstance machines logs --app my-app --json               # Structured JSON per 
 | Flag | Description |
 |------|-------------|
 | `--since <duration>` | Show logs from this duration ago (e.g., 1h, 30m). Exits after. |
-| `--lines <N>` | Show last N lines then exit (no follow) |
+| `--lines <N>` | Show the newest N lines then exit (no follow). A note on stderr says when the read could not cover the whole history (older or newest lines left out) |
 | `--grep "<pattern>"` | Filter: only show lines containing this substring (case-insensitive) |
 | `--level <level>` | Filter by level: `error` (includes fatal/panic), `warn`, `info` |
 | `--json` | Output structured JSON per line |
@@ -1029,13 +1054,25 @@ innstance machines console end --app my-app <session-id>
 
 **API parity:** Environment and secret writes/deletes also save without
 restarting. Use `?restart=true` only when an immediate restart is intended.
-The dashboard Settings action uses the same endpoints and defaults.
+The dashboard Settings action uses the same endpoints and defaults. With
+`?restart=true` the change goes to every machine of the app; `restarted` is
+`true` only when it is live, and otherwise `notice` (plus `failed_machines`
+when a machine did not take it) says what is left to do.
 
 **Important:** `env set` and `secrets set` do NOT restart the machine by
 default. Configure them before starting the app when possible. If you pass
 `--restart` or run `machines restart`, start the application again afterward
 and repeat the public HTTP check.
 Replacing existing values non-interactively requires `--yes-replace`.
+`restarted: false` after `--restart` means the change is saved but not live:
+a stopped app stays stopped and uses it once started; otherwise apply it with
+`machines restart`.
+
+`env set --from-file <path>` reads `.env` syntax: quotes are removed, a
+leading `export` is dropped, and an unquoted ` # comment` is cut off (quote a
+value that contains one). Anything it read differently from how the file may
+have been meant is noted on stderr by line and key, never by value. These
+become plain environment variables, so keep secrets out of that file.
 
 ```bash
 innstance machines env set KEY=VALUE --app my-app              # Set (no restart)
@@ -1061,8 +1098,15 @@ innstance machines volumes rm my-data --app my-app --yes
 **Volumes are per-machine** (one machine, one disk). Shared volumes are on
 the roadmap; for shared state today use a managed database.
 
-Growing an attached volume makes the new space available online; a restart
-is not required. New volumes still need a deployment to attach them.
+Growing an attached volume usually makes the new space available online,
+but the machine may see it only after a restart (the API then answers
+`needs_restart: true` with a `notice`). Check with
+`innstance machines exec --app my-app -- df -h /data`; if the size has not
+grown, run `machines restart`, then start the app again and re-verify. New
+volumes still need a deployment to attach them.
+
+`volumes rm` asks first. With `--json` or without a terminal it refuses and
+deletes nothing unless `--yes` is passed.
 
 ### innstance machines domains
 
@@ -1093,6 +1137,11 @@ not guess a URL or request a password or global API key. Change only the records
 listed by the command. After all required records are saved, run the printed
 check command once and respect any retry time instead of polling. End the final
 response with the complete configuration and check result requested by the CLI.
+
+`domains check` exits 0 once the domain works (certificate issued and records
+right, or — where DNS cannot be read from this machine — `https://<hostname>/`
+answering 200), 1 while something is still to fix (it prints what), and 2 when
+Innstance is rate limiting the check (wait the time it prints).
 
 If the command cannot identify a DNS provider, do not invent a token workflow.
 Surface its manual configuration and explain that an unpurchased domain must be
@@ -1243,7 +1292,7 @@ innstance machines destroy --yes-irreversible <machine-id> --app my-app   # Dele
 
 Push stored CPU, memory, environment and secret configuration to existing machines without rebuilding. Apply preserves each machine's image, service configuration and volume mounts. When `impossible.toml` supplies resource settings, the CLI saves those settings before applying them.
 
-Inspect `applied` and `failed_machines` in JSON output. Partial failures return HTTP 207 and the CLI currently exits zero while listing the failures; exit zero alone does not establish that every machine was updated. Retry the failed rollout and verify the application process and public URL after the machine transition completes.
+Inspect `applied` and `failed_machines` in JSON output. Partial failures return HTTP 207, and the CLI lists the machines that did not take the new config and exits 1. Re-run `innstance apply --app <name>` to retry, and verify the application process and public URL after the machine transition completes.
 
 ```bash
 innstance apply --app my-app
@@ -1273,10 +1322,15 @@ value is sent to the platform; local files stay local.
 ### innstance auth
 
 ```bash
-innstance auth bind-wallet <address>        # Bind an EVM wallet for USDC top-ups (polls for verification)
+innstance auth bind-wallet <address>        # Bind an EVM wallet for USDC top-ups (waits for verification; --json or --wait 0 does not)
 innstance auth wallets                      # List bound wallets (pending + verified)
 innstance auth unbind-wallet <address>      # Remove a wallet binding
 ```
+
+A new binding is pending, not verified: top-ups from it do not count until
+the exact verification transfer `bind-wallet` prints (amount, from, to, and
+deadline) arrives. Relay those details as printed; `auth wallets` shows when
+the binding is verified.
 
 ### innstance regions
 
@@ -1302,7 +1356,7 @@ installed.
 innstance billing status                     # Current subscription status
 innstance billing subscribe hobby            # Subscribe to a plan (hobby, pro, team)
 innstance billing subscribe --plan pro --pay crypto   # Specify payment method
-innstance billing cancel                     # Cancel subscription
+innstance billing cancel                     # Cancel subscription (asks; --yes needed with --json or without a terminal)
 innstance billing cancel-change              # Call off a queued plan change, keep the current plan
 innstance billing invoices                   # Payments: what the card was charged, and when
 innstance billing plans                      # Every plan and what it includes, read live
@@ -1673,8 +1727,9 @@ tar.gz, SHA-256 verified. The download is METERED as outbound traffic,
 exactly like `machines pull`: the exact size and the account's traffic
 standing print first, nothing is downloaded or metered until approved,
 and `--yes-egress` is the explicit non-interactive consent. Key material
-is left out by the recipe, so the archive is safe to store; restoring
-elsewhere means re-entering provider keys and re-pairing channels. Pull
+is left out by the recipe, the live WhatsApp link included, so the archive
+is safe to store; restoring elsewhere means re-entering provider keys and
+re-pairing channels (WhatsApp is scanned again). Pull
 a backup BEFORE `agents destroy` — destroy deletes the machine and
 everything the assistant remembers.
 
@@ -1856,4 +1911,4 @@ Upgrade: `innstance billing subscribe <plan>` (or `innstance sub subscribe <plan
 |------|-------------|
 | `--json` | Output structured JSON (available on all commands) |
 | `--app <name>` | Override app name (on deploy, apply, describe, and all machines subcommands) |
-| `--yes` | Skip confirmation prompts (on deploy and all machines subcommands) |
+| `--yes` | Skip confirmation prompts (on deploy, all machines subcommands, `billing subscribe` and `billing cancel`). With `--json` or without a terminal, `volumes rm` and `billing cancel` refuse and change nothing unless it is passed |
