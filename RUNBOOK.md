@@ -221,7 +221,9 @@ followed by `innstance skill sync`.
 - Use the freshly updated CLI's `--help` to confirm command syntax and
   available flags. Do not infer runner lifecycle from generic examples:
   `[build]` is ignored and the app must be started explicitly.
-- Run `innstance status` before changing anything.
+- Run `innstance status` before changing anything. If it exits 1 saying it
+  could not list apps or sites, they are not shown, not gone: run it again
+  before acting on an empty-looking account.
 - Get explicit approval for the app name, machine specification, region,
   storage, environment variables, and secrets.
 - Treat an existing Dockerfile as a setup recipe. Runner deploys do not build
@@ -532,7 +534,8 @@ internal log messages.
 | `gzip: stdin: not in gzip format` | Uploaded archive may be incomplete or corrupt | Compare local and remote byte counts before retrying |
 | Deterministic upload `400`/`409` | Identity, checksum, or cursor state is inconsistent | Do not retry-loop; report the exact error. The destination was not replaced |
 | Transient upload fails after bounded retries | Network, SFTP, or remote commit stayed unavailable | Rerun the same command; acknowledged chunks are not retransmitted |
-| Session expired | Authentication is stale | Run `innstance login`, then re-run `innstance status` |
+| Session expired | Authentication is stale | Run `innstance login`, then re-run `innstance status`. Without a terminal it signs the current account in again through a browser approval a person must give, and never switches accounts |
+| Token in `INNSTANCE_TOKEN` / `IMPOSSIBLE_API_TOKEN` refused | The environment token is expired or revoked; it is used instead of the saved login | Replace the token, or unset the variable to use the saved login. `innstance login` does not change what that variable sends |
 
 ### Current uploader recovery contract
 
